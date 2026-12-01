@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="勤務表">
+<meta name="robots" content="noindex, nofollow">
+<title>勤務表</title>
+<!-- 鍵付きサイトの入口(tools/site/build.mjs が作る)。アプリ 20261126-15・作成 20261201213806 -->
+<style>
+  body { margin: 0; font-family: -apple-system, "Hiragino Sans", "Yu Gothic UI", sans-serif; background: #f1f5f9; color: #0f172a; }
+  main { max-width: 420px; margin: 12vh auto 0; padding: 24px; background: #fff; border-radius: 12px; box-shadow: 0 2px 12px rgba(0,0,0,.08); }
+  h1 { font-size: 1.3rem; margin: 0 0 4px; }
+  .ver { color: #64748b; font-size: .85rem; margin-bottom: 18px; }
+  label { display: block; font-weight: 700; margin: 12px 0 6px; }
+  input[type=password], input[type=text].pw { width: 100%; box-sizing: border-box; font-size: 1rem; padding: 10px; border: 1px solid #cbd5e1; border-radius: 8px; }
+  .row { display: flex; align-items: center; gap: 8px; margin: 12px 0; font-size: .95rem; }
+  button { width: 100%; font-size: 1.05rem; font-weight: 700; padding: 12px; border: 0; border-radius: 8px; background: #2563eb; color: #fff; }
+  button:disabled { background: #94a3b8; }
+  #msg { margin-top: 14px; font-size: .95rem; min-height: 1.4em; }
+  .err { color: #dc2626; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  #wait { display: none; text-align: center; margin-top: 30vh; color: #475569; }
+</style>
+</head>
+<body>
+<div id="wait" role="status">勤務表を開いています…</div>
+<main id="login" hidden>
+  <h1>📅 勤務表</h1>
+  <div class="ver">版 20261126-15</div>
+  <form id="f" autocomplete="on">
+    <!-- iPhone の「パスワード」アプリに保存・自動入力されるように、名前の欄を見えない形で置く -->
+    <label class="sr" for="user">名前</label>
+    <input class="sr" id="user" name="username" type="text" autocomplete="username" value="勤務表" tabindex="-1">
+    <label for="pw">パスワード</label>
+    <input id="pw" name="password" type="password" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" required>
+    <div class="row"><input id="show" type="checkbox"><label for="show" style="margin:0;font-weight:400">パスワードを表示</label></div>
+    <div class="row"><input id="remember" type="checkbox" checked><label for="remember" style="margin:0;font-weight:400">この端末で覚える(次から聞かない)</label></div>
+    <button id="go" type="submit">開く</button>
+  </form>
+  <div id="msg" role="alert"></div>
+</main>
+<script>
+(function () {
+  "use strict";
+  var DB = "kinmu-site", STORE = "k", KEYNAME = "main";
+
+  function $(id) { return document.getElementById(id); }
+  function say(text, isErr) { var m = $("msg"); m.textContent = text || ""; m.className = isErr ? "err" : ""; }
+  function showLogin(text) {
+    $("wait").style.display = "none";
+    $("login").hidden = false;
+    if (text) say(text, true);
+    try { $("pw").focus(); } catch (e) {}
+  }
+
+  // 電波がなくても開けるように、控えの係(sw.js)を登録する(https のサイトか、この PC の中の試験だけで働く)
+  if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
+    navigator.serviceWorker.register("sw.js").catch(function () {});
+  }
+
+  // 端末で覚えた鍵(取り出せない形の鍵)を IndexedDB にしまう・出す・消す
+  function idb(mode, fn) {
+    return new Promise(function (resolve) {
+      var req;
+      try { req = indexedDB.open(DB, 1); } catch (e) { resolve(null); return; }
+      req.onupgradeneeded = function () { req.result.createObjectStore(STORE); };
+      req.onerror = function () { resolve(null); };
+      req.onsuccess = function () {
+        try {
+          var tx = req.result.transaction(STORE, mode);
+          var r = fn(tx.objectStore(STORE));
+          tx.oncomplete = function () { req.result.close(); resolve(r && "result" in r ? r.result : true); };
+          tx.onerror = tx.onabort = function () { req.result.close(); resolve(null); };
+        } catch (e) { resolve(null); }
+      };
+    });
+  }
+  var loadKey = function () { return idb("readonly", function (s) { return s.get(KEYNAME); }); };
+  var saveKey = function (k) { return idb("readwrite", function (s) { s.put(k, KEYNAME); }); };
+  var forgetKey = function () { return idb("readwrite", function (s) { s.delete(KEYNAME); }); };
+
+  var encPromise = null;
+  function getEnc() {
+    if (!encPromise) {
+      encPromise = fetch("app.enc", { cache: "no-cache" }).then(function (r) {
+        if (!r.ok) throw new Error("app.enc を読めません(" + r.status + ")");
+        return r.arrayBuffer();
+      }).then(function (ab) {
+        var b = new Uint8Array(ab);
+        var magic = String.fromCharCode(b[0], b[1], b[2], b[3]);
+        if (magic !== "KNMU" || b[4] !== 1) throw new Error("app.enc の形が違います");
+        return { iter: new DataView(ab).getUint32(5), salt: b.subarray(9, 25), iv: b.subarray(25, 37), data: b.subarray(37) };
+      });
+      encPromise.catch(function () { encPromise = null; });
+    }
+    return encPromise;
+  }
+
+  function deriveKey(password, enc) {
+    return crypto.subtle.importKey("raw", new TextEncoder().encode(password.normalize("NFC")), "PBKDF2", false, ["deriveKey"]).then(function (base) {
+      return crypto.subtle.deriveKey({ name: "PBKDF2", salt: enc.salt, iterations: enc.iter, hash: "SHA-256" }, base, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+    });
+  }
+
+  function decrypt(key, enc) {
+    return crypto.subtle.decrypt({ name: "AES-GCM", iv: enc.iv }, key, enc.data).then(function (ab) { return new TextDecoder().decode(ab); });
+  }
+
+  // 鍵を開けたアプリを、このページの代わりに表示する
+  function launch(html) {
+    var loaded = false;
+    document.open();
+    // アプリは window.onload で動き出す。書き換えたページで load が届かないブラウザのために、届かなければ1回だけ合図を送る
+    // (document.open() は window の受け取り役を消すので、open のあとに付ける)
+    window.addEventListener("load", function () { loaded = true; });
+    document.write(html);
+    document.close();
+    var tries = 0;
+    (function check() {
+      if (loaded) return;
+      if (document.readyState === "complete" && ++tries >= 10) {
+        try { window.dispatchEvent(new Event("load")); } catch (e) {}
+        return;
+      }
+      setTimeout(check, 100);
+    })();
+  }
+
+  function start() {
+    if (!window.crypto || !crypto.subtle || !window.TextDecoder) { showLogin("このブラウザでは開けません。Safari か Chrome の新しい版で開いてください。"); return; }
+    if (location.hash === "#forget") {
+      forgetKey().then(function () { history.replaceState(null, "", location.pathname); showLogin(); say("この端末で覚えていた鍵を消しました。"); });
+      return;
+    }
+    $("wait").style.display = "block";
+    Promise.all([loadKey(), getEnc()]).then(function (r) {
+      var key = r[0], enc = r[1];
+      if (!key) { showLogin(); return; }
+      return decrypt(key, enc).then(launch, function () {
+        forgetKey();
+        showLogin("新しいパスワードになったため、もう一度入れてください。");
+      });
+    }).catch(function (e) {
+      showLogin("開けませんでした: " + (e && e.message ? e.message : e) + "。電波のあるところで、もう一度開いてください。");
+    });
+  }
+
+  $("show").addEventListener("change", function () { $("pw").type = this.checked ? "text" : "password"; });
+  $("f").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    var pw = $("pw").value;
+    if (!pw) return;
+    $("go").disabled = true;
+    say("確かめています…");
+    getEnc().then(function (enc) {
+      return deriveKey(pw, enc).then(function (key) {
+        return decrypt(key, enc).then(function (html) {
+          var after = $("remember").checked ? saveKey(key) : forgetKey();
+          return Promise.resolve(after).then(function () { launch(html); });
+        }, function () {
+          $("go").disabled = false;
+          say("パスワードが違います。", true);
+          try { $("pw").select(); } catch (e) {}
+        });
+      });
+    }).catch(function (e) {
+      $("go").disabled = false;
+      say("開けませんでした: " + (e && e.message ? e.message : e), true);
+    });
+  });
+
+  start();
+})();
+</script>
+</body>
+</html>
