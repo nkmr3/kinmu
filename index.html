@@ -7,8 +7,12 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="勤務表">
 <meta name="robots" content="noindex, nofollow">
+<!-- ホーム画面のアイコン(青い四角に白い「勤」。2026-12-10)。鍵を開けたあとのページにも付け直す(launch の addHomeIcon) -->
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#2563eb">
 <title>勤務表</title>
-<!-- 鍵付きサイトの入口(tools/site/build.mjs が作る)。アプリ 20261126-29・作成 20261209025835 -->
+<!-- 鍵付きサイトの入口(tools/site/build.mjs が作る)。アプリ 20261126-29・作成 20261210094555 -->
 <style>
   body { margin: 0; font-family: -apple-system, "Hiragino Sans", "Yu Gothic UI", sans-serif; background: #f1f5f9; color: #0f172a; }
   main { max-width: 420px; margin: 12vh auto 0; padding: 24px; background: #fff; border-radius: 12px; box-shadow: 0 2px 12px rgba(0,0,0,.08); }
@@ -109,6 +113,17 @@
     return crypto.subtle.decrypt({ name: "AES-GCM", iv: enc.iv }, key, enc.data).then(function (ab) { return new TextDecoder().decode(ab); });
   }
 
+  // 鍵を開けたあとのページ(アプリ)には入口の <head> が残らないので、ホーム画面のアイコンの指定を付け直す。
+  // (iPhone・iPad・Android は「ホーム画面に追加」を押したときのページからアイコンを読むため)
+  function addHomeIcon() {
+    try {
+      var h = document.head || document.getElementsByTagName("head")[0]; if (!h) return;
+      [["link", { rel: "apple-touch-icon", href: "icon-180.png" }], ["link", { rel: "manifest", href: "manifest.webmanifest" }], ["meta", { name: "theme-color", content: "#2563eb" }]].forEach(function (t) {
+        var e = document.createElement(t[0]); Object.keys(t[1]).forEach(function (k) { e.setAttribute(k, t[1][k]); }); h.appendChild(e);
+      });
+    } catch (e) {}
+  }
+
   // 鍵を開けたアプリを、このページの代わりに表示する
   function launch(html) {
     var loaded = false;
@@ -118,6 +133,7 @@
     window.addEventListener("load", function () { loaded = true; });
     document.write(html);
     document.close();
+    addHomeIcon();
     var tries = 0;
     (function check() {
       if (loaded) return;
